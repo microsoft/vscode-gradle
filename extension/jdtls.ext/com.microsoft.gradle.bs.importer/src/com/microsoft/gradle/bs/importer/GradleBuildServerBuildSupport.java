@@ -36,7 +36,10 @@ import org.eclipse.core.runtime.Path;
 import org.eclipse.core.runtime.Status;
 import org.eclipse.jdt.core.IClasspathAttribute;
 import org.eclipse.jdt.core.IClasspathEntry;
+import org.eclipse.jdt.core.IJavaElement;
 import org.eclipse.jdt.core.IJavaProject;
+import org.eclipse.jdt.core.IModuleDescription;
+import org.eclipse.jdt.core.IPackageFragmentRoot;
 import org.eclipse.jdt.core.JavaCore;
 import org.eclipse.jdt.core.JavaModelException;
 import org.eclipse.jdt.internal.core.ClasspathEntry;
@@ -575,8 +578,13 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             return false;
         }
         try {
-            if (javaProject.getOwnModuleDescription() != null) {
-                return true;
+            IModuleDescription module = javaProject.getOwnModuleDescription();
+            if (module != null) {
+                IJavaElement root = module.getAncestor(IJavaElement.PACKAGE_FRAGMENT_ROOT);
+                if (root instanceof IPackageFragmentRoot
+                        && isProductionSourceEntry(((IPackageFragmentRoot) root).getRawClasspathEntry())) {
+                    return true;
+                }
             }
             return isModular(project, Arrays.asList(javaProject.getRawClasspath()));
         } catch (JavaModelException e) {
@@ -592,11 +600,7 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
         }
         IWorkspaceRoot workspaceRoot = workspace.getRoot();
         for (IClasspathEntry entry : sourceEntries) {
-            if (entry.getEntryKind() != IClasspathEntry.CPE_SOURCE) {
-                continue;
-            }
-            if ("true".equals(ClasspathEntry.getExtraAttribute(entry, resourceAttribute.getName()))
-                    || "true".equals(ClasspathEntry.getExtraAttribute(entry, testAttribute.getName()))) {
+            if (!isProductionSourceEntry(entry)) {
                 continue;
             }
             IPath entryPath = entry.getPath();
@@ -615,6 +619,13 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             }
         }
         return false;
+    }
+
+    private boolean isProductionSourceEntry(IClasspathEntry entry) {
+        return entry != null
+                && entry.getEntryKind() == IClasspathEntry.CPE_SOURCE
+                && !"true".equals(ClasspathEntry.getExtraAttribute(entry, resourceAttribute.getName()))
+                && !"true".equals(ClasspathEntry.getExtraAttribute(entry, testAttribute.getName()));
     }
 
     @Override

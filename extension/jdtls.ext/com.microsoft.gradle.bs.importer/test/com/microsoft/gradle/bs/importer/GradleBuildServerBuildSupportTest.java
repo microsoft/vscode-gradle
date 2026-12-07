@@ -32,8 +32,10 @@ import org.eclipse.core.runtime.IPath;
 import org.eclipse.core.runtime.Path;
 import org.eclipse.jdt.core.IClasspathAttribute;
 import org.eclipse.jdt.core.IClasspathEntry;
+import org.eclipse.jdt.core.IJavaElement;
 import org.eclipse.jdt.core.IJavaProject;
 import org.eclipse.jdt.core.IModuleDescription;
+import org.eclipse.jdt.core.IPackageFragmentRoot;
 import org.eclipse.jdt.core.JavaCore;
 import org.eclipse.jdt.launching.AbstractVMInstall;
 import org.eclipse.jdt.launching.IVMInstall;
@@ -290,19 +292,6 @@ public class GradleBuildServerBuildSupportTest {
         when(modularTestHelper.getName()).thenReturn("test-helper");
         when(modularTestHelper.getFullPath()).thenReturn(new Path("/test-helper"));
 
-        IJavaProject modularLibJava = mock(IJavaProject.class);
-        when(modularLibJava.exists()).thenReturn(true);
-        when(modularLibJava.getOwnModuleDescription()).thenReturn(mock(IModuleDescription.class));
-
-        IJavaProject plainUtilJava = mock(IJavaProject.class);
-        when(plainUtilJava.exists()).thenReturn(true);
-        when(plainUtilJava.getOwnModuleDescription()).thenReturn(null);
-        when(plainUtilJava.getRawClasspath()).thenReturn(new IClasspathEntry[0]);
-
-        IJavaProject modularTestHelperJava = mock(IJavaProject.class);
-        when(modularTestHelperJava.exists()).thenReturn(true);
-        when(modularTestHelperJava.getOwnModuleDescription()).thenReturn(mock(IModuleDescription.class));
-
         String libUri = temporaryFolder.newFolder("lib").toURI().toString();
         String utilUri = temporaryFolder.newFolder("util").toURI().toString();
         String testHelperUri = temporaryFolder.newFolder("test-helper").toURI().toString();
@@ -332,6 +321,24 @@ public class GradleBuildServerBuildSupportTest {
                 MockedStatic<ProjectUtils> projectUtils = mockStatic(ProjectUtils.class);
                 MockedStatic<JavaCore> javaCore = mockStatic(JavaCore.class, CALLS_REAL_METHODS)) {
             resources.when(ResourcesPlugin::getWorkspace).thenReturn(workspace);
+
+            IModuleDescription modularLibModule =
+                    mockModuleDescription(JavaCore.newSourceEntry(new Path("/lib/src/main/java")));
+            IJavaProject modularLibJava = mock(IJavaProject.class);
+            when(modularLibJava.exists()).thenReturn(true);
+            when(modularLibJava.getOwnModuleDescription()).thenReturn(modularLibModule);
+
+            IJavaProject plainUtilJava = mock(IJavaProject.class);
+            when(plainUtilJava.exists()).thenReturn(true);
+            when(plainUtilJava.getOwnModuleDescription()).thenReturn(null);
+            when(plainUtilJava.getRawClasspath()).thenReturn(new IClasspathEntry[0]);
+
+            IModuleDescription modularTestHelperModule =
+                    mockModuleDescription(JavaCore.newSourceEntry(new Path("/test-helper/src/main/java")));
+            IJavaProject modularTestHelperJava = mock(IJavaProject.class);
+            when(modularTestHelperJava.exists()).thenReturn(true);
+            when(modularTestHelperJava.getOwnModuleDescription()).thenReturn(modularTestHelperModule);
+
             projectUtils.when(() -> ProjectUtils.getProjectFromUri(libUri)).thenReturn(modularLib);
             projectUtils.when(() -> ProjectUtils.getProjectFromUri(utilUri)).thenReturn(plainUtil);
             projectUtils.when(() -> ProjectUtils.getProjectFromUri(testHelperUri)).thenReturn(modularTestHelper);
@@ -361,6 +368,58 @@ public class GradleBuildServerBuildSupportTest {
                 assertFalse(hasAttribute(entry, IClasspathAttribute.MODULE));
             }
         }
+    }
+
+    @Test
+    public void ignoresOwnModuleDescriptionInTestOrResourceSourceRoots() throws Exception {
+        IWorkspaceRoot workspaceRoot = mock(IWorkspaceRoot.class);
+        IWorkspace workspace = mock(IWorkspace.class);
+        when(workspace.getRoot()).thenReturn(workspaceRoot);
+
+        IProject project = mock(IProject.class);
+        when(project.getWorkspace()).thenReturn(workspace);
+        when(project.getFullPath()).thenReturn(new Path("/app"));
+
+        Method isModularProjectMethod = GradleBuildServerBuildSupport.class.getDeclaredMethod(
+                "isModularProject", IProject.class);
+        isModularProjectMethod.setAccessible(true);
+
+        try (MockedStatic<ResourcesPlugin> resources = mockStatic(ResourcesPlugin.class);
+                MockedStatic<JavaCore> javaCore = mockStatic(JavaCore.class, CALLS_REAL_METHODS)) {
+            resources.when(ResourcesPlugin::getWorkspace).thenReturn(workspace);
+
+            IClasspathEntry mainEntry = JavaCore.newSourceEntry(new Path("/app/src/main/java"));
+            IClasspathEntry testEntry = JavaCore.newSourceEntry(new Path("/app/src/test/java"), null, null, null,
+                    new IClasspathAttribute[] { JavaCore.newClasspathAttribute(IClasspathAttribute.TEST, "true") });
+            IClasspathEntry resourceEntry = JavaCore.newSourceEntry(new Path("/app/src/main/resources"), null, null, null,
+                    new IClasspathAttribute[] { JavaCore.newClasspathAttribute("resource", "true") });
+
+            IJavaProject javaProject = mock(IJavaProject.class);
+            when(javaProject.exists()).thenReturn(true);
+            when(javaProject.getRawClasspath()).thenReturn(new IClasspathEntry[] { testEntry, resourceEntry });
+            javaCore.when(() -> JavaCore.create(project)).thenReturn(javaProject);
+
+            IModuleDescription testModule = mockModuleDescription(testEntry);
+            IModuleDescription resourceModule = mockModuleDescription(resourceEntry);
+            IModuleDescription mainModule = mockModuleDescription(mainEntry);
+
+            when(javaProject.getOwnModuleDescription()).thenReturn(testModule);
+            assertFalse((boolean) isModularProjectMethod.invoke(buildSupport, project));
+
+            when(javaProject.getOwnModuleDescription()).thenReturn(resourceModule);
+            assertFalse((boolean) isModularProjectMethod.invoke(buildSupport, project));
+
+            when(javaProject.getOwnModuleDescription()).thenReturn(mainModule);
+            assertTrue((boolean) isModularProjectMethod.invoke(buildSupport, project));
+        }
+    }
+
+    private IModuleDescription mockModuleDescription(IClasspathEntry rawClasspathEntry) throws Exception {
+        IPackageFragmentRoot root = mock(IPackageFragmentRoot.class);
+        when(root.getRawClasspathEntry()).thenReturn(rawClasspathEntry);
+        IModuleDescription module = mock(IModuleDescription.class);
+        when(module.getAncestor(IJavaElement.PACKAGE_FRAGMENT_ROOT)).thenReturn(root);
+        return module;
     }
 
     private void mockSourceFolder(IWorkspaceRoot workspaceRoot, IPath path, File dir) {
