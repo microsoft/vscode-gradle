@@ -274,11 +274,7 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
 
         // Add project dependency entries into the same classpathMap so that
         // everything is written in a single setRawClasspath() call.
-        Set<BuildTargetIdentifier> projectDependencies = new LinkedHashSet<>();
-        for (BuildTarget buildTarget : buildTargets) {
-            projectDependencies.addAll(buildTarget.getDependencies());
-        }
-        for (IClasspathEntry entry : getProjectDependencyEntries(project, projectDependencies, isModular)) {
+        for (IClasspathEntry entry : getProjectDependencyEntries(project, buildTargets, isModular)) {
             classpathMap.putIfAbsent(entry.getPath(), entry);
         }
 
@@ -505,10 +501,6 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             JavaLanguageServerPlugin.logError("Cannot find workspace root for project: " + project.getName());
             return;
         }
-        Set<BuildTargetIdentifier> projectDependencies = new LinkedHashSet<>();
-        for (BuildTarget buildTarget : buildTargets) {
-            projectDependencies.addAll(buildTarget.getDependencies());
-        }
         IJavaProject javaProject = JavaCore.create(project);
         if (!javaProject.exists()) {
             return;
@@ -516,7 +508,7 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
         IClasspathEntry[] oldClasspath = javaProject.getRawClasspath();
         List<IClasspathEntry> classpath = new LinkedList<>(Arrays.asList(oldClasspath));
         boolean isModular = isModularProject(project);
-        classpath.addAll(getProjectDependencyEntries(project, projectDependencies, isModular));
+        classpath.addAll(getProjectDependencyEntries(project, buildTargets, isModular));
         IClasspathEntry[] newClasspath = classpath.toArray(IClasspathEntry[]::new);
         if (!Arrays.equals(oldClasspath, newClasspath)) {
             javaProject.setRawClasspath(newClasspath, javaProject.getOutputLocation(), monitor);
@@ -524,8 +516,29 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
     }
 
     private Collection<IClasspathEntry> getProjectDependencyEntries(IProject project,
-            Set<BuildTargetIdentifier> projectDependencies, boolean isModular) {
+            List<BuildTarget> buildTargets, boolean isModular) {
+        Set<BuildTargetIdentifier> mainDependencies = new LinkedHashSet<>();
+        Set<BuildTargetIdentifier> testDependencies = new LinkedHashSet<>();
+        for (BuildTarget buildTarget : buildTargets) {
+            if (buildTarget.getDependencies() == null) {
+                continue;
+            }
+            if (buildTarget.getTags() != null && buildTarget.getTags().contains(BuildTargetTag.TEST)) {
+                testDependencies.addAll(buildTarget.getDependencies());
+            } else {
+                mainDependencies.addAll(buildTarget.getDependencies());
+            }
+        }
+        testDependencies.removeAll(mainDependencies);
+
         Map<String, IClasspathEntry> projectEntryMap = new LinkedHashMap<>();
+        addProjectDependencyEntries(project, mainDependencies, false, isModular, projectEntryMap);
+        addProjectDependencyEntries(project, testDependencies, true, isModular, projectEntryMap);
+        return projectEntryMap.values();
+    }
+
+    private void addProjectDependencyEntries(IProject project, Set<BuildTargetIdentifier> projectDependencies,
+            boolean isTest, boolean isModular, Map<String, IClasspathEntry> projectEntryMap) {
         for (BuildTargetIdentifier dependency : projectDependencies) {
             URI uri = Utils.getUriWithoutQuery(dependency.getUri());
             IProject dependencyProject = ProjectUtils.getProjectFromUri(uri.toString());
@@ -538,7 +551,9 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             String projectName = dependencyProject.getName();
             if (!Objects.equals(project, dependencyProject) && !projectEntryMap.containsKey(projectName)) {
                 List<IClasspathAttribute> attributes = new LinkedList<>();
-                if (isModular && isModularProject(dependencyProject)) {
+                if (isTest) {
+                    attributes.add(testAttribute);
+                } else if (isModular && isModularProject(dependencyProject)) {
                     attributes.add(modularAttribute);
                 }
                 attributes.add(buildServerAttribute);
@@ -551,7 +566,6 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
                 ));
             }
         }
-        return projectEntryMap.values();
     }
 
     private boolean isModularProject(IProject project) {

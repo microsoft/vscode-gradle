@@ -48,6 +48,7 @@ import org.mockito.MockedStatic;
 
 import ch.epfl.scala.bsp4j.BuildTarget;
 import ch.epfl.scala.bsp4j.BuildTargetIdentifier;
+import ch.epfl.scala.bsp4j.BuildTargetTag;
 import ch.epfl.scala.bsp4j.extended.JvmBuildTargetEx;
 
 public class GradleBuildServerBuildSupportTest {
@@ -283,6 +284,10 @@ public class GradleBuildServerBuildSupportTest {
         when(plainUtil.getName()).thenReturn("util");
         when(plainUtil.getFullPath()).thenReturn(new Path("/util"));
 
+        IProject modularTestHelper = mock(IProject.class);
+        when(modularTestHelper.getName()).thenReturn("test-helper");
+        when(modularTestHelper.getFullPath()).thenReturn(new Path("/test-helper"));
+
         IJavaProject modularLibJava = mock(IJavaProject.class);
         when(modularLibJava.exists()).thenReturn(true);
         when(modularLibJava.getOwnModuleDescription()).thenReturn(mock(IModuleDescription.class));
@@ -292,14 +297,30 @@ public class GradleBuildServerBuildSupportTest {
         when(plainUtilJava.getOwnModuleDescription()).thenReturn(null);
         when(plainUtilJava.getRawClasspath()).thenReturn(new IClasspathEntry[0]);
 
+        IJavaProject modularTestHelperJava = mock(IJavaProject.class);
+        when(modularTestHelperJava.exists()).thenReturn(true);
+        when(modularTestHelperJava.getOwnModuleDescription()).thenReturn(mock(IModuleDescription.class));
+
         String libUri = temporaryFolder.newFolder("lib").toURI().toString();
         String utilUri = temporaryFolder.newFolder("util").toURI().toString();
-        Set<BuildTargetIdentifier> deps = new LinkedHashSet<>(Arrays.asList(
+        String testHelperUri = temporaryFolder.newFolder("test-helper").toURI().toString();
+
+        BuildTarget mainTarget = mock(BuildTarget.class);
+        when(mainTarget.getTags()).thenReturn(List.of());
+        when(mainTarget.getDependencies()).thenReturn(Arrays.asList(
                 new BuildTargetIdentifier(libUri),
                 new BuildTargetIdentifier(utilUri)));
 
+        BuildTarget testTarget = mock(BuildTarget.class);
+        when(testTarget.getTags()).thenReturn(List.of(BuildTargetTag.TEST));
+        when(testTarget.getDependencies()).thenReturn(Arrays.asList(
+                new BuildTargetIdentifier(libUri),
+                new BuildTargetIdentifier(testHelperUri)));
+
+        List<BuildTarget> buildTargets = Arrays.asList(mainTarget, testTarget);
+
         Method method = GradleBuildServerBuildSupport.class.getDeclaredMethod(
-                "getProjectDependencyEntries", IProject.class, Set.class, boolean.class);
+                "getProjectDependencyEntries", IProject.class, List.class, boolean.class);
         method.setAccessible(true);
 
         IWorkspace workspace = mock(IWorkspace.class);
@@ -311,24 +332,31 @@ public class GradleBuildServerBuildSupportTest {
             resources.when(ResourcesPlugin::getWorkspace).thenReturn(workspace);
             projectUtils.when(() -> ProjectUtils.getProjectFromUri(libUri)).thenReturn(modularLib);
             projectUtils.when(() -> ProjectUtils.getProjectFromUri(utilUri)).thenReturn(plainUtil);
+            projectUtils.when(() -> ProjectUtils.getProjectFromUri(testHelperUri)).thenReturn(modularTestHelper);
             javaCore.when(() -> JavaCore.create(modularLib)).thenReturn(modularLibJava);
             javaCore.when(() -> JavaCore.create(plainUtil)).thenReturn(plainUtilJava);
+            javaCore.when(() -> JavaCore.create(modularTestHelper)).thenReturn(modularTestHelperJava);
 
             Collection<IClasspathEntry> modularAppEntries =
-                    (Collection<IClasspathEntry>) method.invoke(buildSupport, appProject, deps, true);
-            assertEquals(2, modularAppEntries.size());
+                    (Collection<IClasspathEntry>) method.invoke(buildSupport, appProject, buildTargets, true);
+            assertEquals(3, modularAppEntries.size());
             for (IClasspathEntry entry : modularAppEntries) {
                 if (entry.getPath().equals(new Path("/lib"))) {
-                    assertTrue(hasModuleAttribute(entry));
+                    assertTrue(hasAttribute(entry, IClasspathAttribute.MODULE));
+                    assertFalse(hasAttribute(entry, IClasspathAttribute.TEST));
+                } else if (entry.getPath().equals(new Path("/test-helper"))) {
+                    assertFalse(hasAttribute(entry, IClasspathAttribute.MODULE));
+                    assertTrue(hasAttribute(entry, IClasspathAttribute.TEST));
                 } else {
-                    assertFalse(hasModuleAttribute(entry));
+                    assertFalse(hasAttribute(entry, IClasspathAttribute.MODULE));
+                    assertFalse(hasAttribute(entry, IClasspathAttribute.TEST));
                 }
             }
 
             Collection<IClasspathEntry> nonModularAppEntries =
-                    (Collection<IClasspathEntry>) method.invoke(buildSupport, appProject, deps, false);
+                    (Collection<IClasspathEntry>) method.invoke(buildSupport, appProject, buildTargets, false);
             for (IClasspathEntry entry : nonModularAppEntries) {
-                assertFalse(hasModuleAttribute(entry));
+                assertFalse(hasAttribute(entry, IClasspathAttribute.MODULE));
             }
         }
     }
@@ -342,9 +370,9 @@ public class GradleBuildServerBuildSupportTest {
         when(workspaceRoot.getFolder(path)).thenReturn(folder);
     }
 
-    private boolean hasModuleAttribute(IClasspathEntry entry) {
+    private boolean hasAttribute(IClasspathEntry entry, String attributeName) {
         return Arrays.stream(entry.getExtraAttributes())
-                .anyMatch(attr -> IClasspathAttribute.MODULE.equals(attr.getName())
+                .anyMatch(attr -> attributeName.equals(attr.getName())
                         && "true".equals(attr.getValue()));
     }
 }
