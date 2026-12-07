@@ -583,7 +583,8 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             if (entry.getEntryKind() != IClasspathEntry.CPE_SOURCE) {
                 continue;
             }
-            if (hasAttribute(entry, resourceAttribute) || hasAttribute(entry, testAttribute)) {
+            if ("true".equals(ClasspathEntry.getExtraAttribute(entry, resourceAttribute.getName()))
+                    || "true".equals(ClasspathEntry.getExtraAttribute(entry, testAttribute.getName()))) {
                 continue;
             }
             IPath entryPath = entry.getPath();
@@ -598,16 +599,6 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
                 if (location != null && location.append(MODULE_INFO_JAVA).toFile().exists()) {
                     return true;
                 }
-            }
-        }
-        return false;
-    }
-
-    private boolean hasAttribute(IClasspathEntry entry, IClasspathAttribute attribute) {
-        for (IClasspathAttribute attr : entry.getExtraAttributes()) {
-            if (Objects.equals(attr.getName(), attribute.getName())
-                    && Objects.equals(attr.getValue(), attribute.getValue())) {
-                return true;
             }
         }
         return false;
