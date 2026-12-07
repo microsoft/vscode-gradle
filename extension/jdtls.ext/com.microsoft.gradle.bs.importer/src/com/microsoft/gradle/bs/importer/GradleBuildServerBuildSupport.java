@@ -529,8 +529,6 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
                 mainDependencies.addAll(buildTarget.getDependencies());
             }
         }
-        testDependencies.removeAll(mainDependencies);
-
         Map<String, IClasspathEntry> projectEntryMap = new LinkedHashMap<>();
         addProjectDependencyEntries(project, mainDependencies, false, isModular, projectEntryMap);
         addProjectDependencyEntries(project, testDependencies, true, isModular, projectEntryMap);
@@ -604,13 +602,14 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             IPath entryPath = entry.getPath();
             IContainer container = entryPath.equals(project.getFullPath())
                     ? project
-                    : workspaceRoot.getFolder(entryPath);
+                    : (entryPath.segmentCount() >= 2 ? workspaceRoot.getFolder(entryPath) : null);
             if (container != null) {
-                if (container.getFile(new Path(MODULE_INFO_JAVA)).exists()) {
-                    return true;
-                }
                 IPath location = container.getLocation();
-                if (location != null && location.append(MODULE_INFO_JAVA).toFile().exists()) {
+                if (location != null) {
+                    if (location.append(MODULE_INFO_JAVA).toFile().exists()) {
+                        return true;
+                    }
+                } else if (container.getFile(new Path(MODULE_INFO_JAVA)).exists()) {
                     return true;
                 }
             }

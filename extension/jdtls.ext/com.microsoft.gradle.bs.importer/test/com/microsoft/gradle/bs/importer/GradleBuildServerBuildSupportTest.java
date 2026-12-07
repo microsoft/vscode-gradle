@@ -232,7 +232,9 @@ public class GradleBuildServerBuildSupportTest {
         File mainSrcDir = temporaryFolder.newFolder("app", "src", "main", "java");
         new File(mainSrcDir, "module-info.java").createNewFile();
         File testSrcDir = temporaryFolder.newFolder("app", "src", "test", "java");
+        new File(testSrcDir, "module-info.java").createNewFile();
         File resourceDir = temporaryFolder.newFolder("app", "src", "main", "resources");
+        new File(resourceDir, "module-info.java").createNewFile();
 
         IWorkspaceRoot workspaceRoot = mock(IWorkspaceRoot.class);
         IWorkspace workspace = mock(IWorkspace.class);
