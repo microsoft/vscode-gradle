@@ -1,8 +1,10 @@
 package com.microsoft.gradle.bs.importer;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.CALLS_REAL_METHODS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
@@ -11,29 +13,41 @@ import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.lang.reflect.Method;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
+import org.eclipse.core.resources.IFile;
+import org.eclipse.core.resources.IFolder;
+import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IWorkspace;
 import org.eclipse.core.resources.IWorkspaceRoot;
 import org.eclipse.core.resources.ResourcesPlugin;
 import org.eclipse.core.runtime.IPath;
+import org.eclipse.core.runtime.Path;
+import org.eclipse.jdt.core.IClasspathAttribute;
 import org.eclipse.jdt.core.IClasspathEntry;
 import org.eclipse.jdt.core.IJavaProject;
+import org.eclipse.jdt.core.IModuleDescription;
 import org.eclipse.jdt.core.JavaCore;
 import org.eclipse.jdt.launching.AbstractVMInstall;
 import org.eclipse.jdt.launching.IVMInstall;
 import org.eclipse.jdt.launching.IVMInstallType;
 import org.eclipse.jdt.launching.JavaRuntime;
 import org.eclipse.jdt.launching.environments.IExecutionEnvironment;
+import org.eclipse.jdt.ls.core.internal.ProjectUtils;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.mockito.MockedStatic;
 
 import ch.epfl.scala.bsp4j.BuildTarget;
+import ch.epfl.scala.bsp4j.BuildTargetIdentifier;
 import ch.epfl.scala.bsp4j.extended.JvmBuildTargetEx;
 
 public class GradleBuildServerBuildSupportTest {
@@ -210,5 +224,127 @@ public class GradleBuildServerBuildSupportTest {
         assertEquals(1, classpath.size());
         assertEquals(JavaRuntime.newJREContainerPath(expectedVm),
                 classpath.values().iterator().next().getPath());
+    }
+
+    @Test
+    public void detectsModularityFromCollectedSourceEntriesBeforeClasspathIsSet() throws Exception {
+        File mainSrcDir = temporaryFolder.newFolder("app", "src", "main", "java");
+        new File(mainSrcDir, "module-info.java").createNewFile();
+        File testSrcDir = temporaryFolder.newFolder("app", "src", "test", "java");
+        File resourceDir = temporaryFolder.newFolder("app", "src", "main", "resources");
+
+        IWorkspaceRoot workspaceRoot = mock(IWorkspaceRoot.class);
+        IWorkspace workspace = mock(IWorkspace.class);
+        when(workspace.getRoot()).thenReturn(workspaceRoot);
+
+        IProject project = mock(IProject.class);
+        when(project.getWorkspace()).thenReturn(workspace);
+        when(project.getFullPath()).thenReturn(new Path("/app"));
+
+        IPath mainPath = new Path("/app/src/main/java");
+        IPath testPath = new Path("/app/src/test/java");
+        IPath resourcePath = new Path("/app/src/main/resources");
+
+        mockSourceFolder(workspaceRoot, mainPath, mainSrcDir);
+        mockSourceFolder(workspaceRoot, testPath, testSrcDir);
+        mockSourceFolder(workspaceRoot, resourcePath, resourceDir);
+
+        Method isModularMethod = GradleBuildServerBuildSupport.class.getDeclaredMethod(
+                "isModular", IProject.class, Collection.class);
+        isModularMethod.setAccessible(true);
+
+        try (MockedStatic<ResourcesPlugin> resources = mockStatic(ResourcesPlugin.class)) {
+            resources.when(ResourcesPlugin::getWorkspace).thenReturn(workspace);
+
+            IClasspathEntry mainEntry = JavaCore.newSourceEntry(mainPath);
+            IClasspathEntry testEntry = JavaCore.newSourceEntry(testPath, null, null, null,
+                    new IClasspathAttribute[] { JavaCore.newClasspathAttribute(IClasspathAttribute.TEST, "true") });
+            IClasspathEntry resourceEntry = JavaCore.newSourceEntry(resourcePath, null, null, null,
+                    new IClasspathAttribute[] { JavaCore.newClasspathAttribute("resource", "true") });
+
+            assertTrue((boolean) isModularMethod.invoke(buildSupport, project,
+                    Arrays.asList(mainEntry, testEntry, resourceEntry)));
+            assertFalse((boolean) isModularMethod.invoke(buildSupport, project,
+                    Arrays.asList(testEntry, resourceEntry)));
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    public void addsModuleAttributeToModularProjectDependenciesOnlyWhenBothAreModular() throws Exception {
+        IProject appProject = mock(IProject.class);
+        when(appProject.getName()).thenReturn("app");
+
+        IProject modularLib = mock(IProject.class);
+        when(modularLib.getName()).thenReturn("lib");
+        when(modularLib.getFullPath()).thenReturn(new Path("/lib"));
+
+        IProject plainUtil = mock(IProject.class);
+        when(plainUtil.getName()).thenReturn("util");
+        when(plainUtil.getFullPath()).thenReturn(new Path("/util"));
+
+        IJavaProject modularLibJava = mock(IJavaProject.class);
+        when(modularLibJava.exists()).thenReturn(true);
+        when(modularLibJava.getOwnModuleDescription()).thenReturn(mock(IModuleDescription.class));
+
+        IJavaProject plainUtilJava = mock(IJavaProject.class);
+        when(plainUtilJava.exists()).thenReturn(true);
+        when(plainUtilJava.getOwnModuleDescription()).thenReturn(null);
+        when(plainUtilJava.getRawClasspath()).thenReturn(new IClasspathEntry[0]);
+
+        String libUri = temporaryFolder.newFolder("lib").toURI().toString();
+        String utilUri = temporaryFolder.newFolder("util").toURI().toString();
+        Set<BuildTargetIdentifier> deps = new LinkedHashSet<>(Arrays.asList(
+                new BuildTargetIdentifier(libUri),
+                new BuildTargetIdentifier(utilUri)));
+
+        Method method = GradleBuildServerBuildSupport.class.getDeclaredMethod(
+                "getProjectDependencyEntries", IProject.class, Set.class, boolean.class);
+        method.setAccessible(true);
+
+        IWorkspace workspace = mock(IWorkspace.class);
+        when(workspace.getRoot()).thenReturn(mock(IWorkspaceRoot.class));
+
+        try (MockedStatic<ResourcesPlugin> resources = mockStatic(ResourcesPlugin.class);
+                MockedStatic<ProjectUtils> projectUtils = mockStatic(ProjectUtils.class);
+                MockedStatic<JavaCore> javaCore = mockStatic(JavaCore.class, CALLS_REAL_METHODS)) {
+            resources.when(ResourcesPlugin::getWorkspace).thenReturn(workspace);
+            projectUtils.when(() -> ProjectUtils.getProjectFromUri(libUri)).thenReturn(modularLib);
+            projectUtils.when(() -> ProjectUtils.getProjectFromUri(utilUri)).thenReturn(plainUtil);
+            javaCore.when(() -> JavaCore.create(modularLib)).thenReturn(modularLibJava);
+            javaCore.when(() -> JavaCore.create(plainUtil)).thenReturn(plainUtilJava);
+
+            Collection<IClasspathEntry> modularAppEntries =
+                    (Collection<IClasspathEntry>) method.invoke(buildSupport, appProject, deps, true);
+            assertEquals(2, modularAppEntries.size());
+            for (IClasspathEntry entry : modularAppEntries) {
+                if (entry.getPath().equals(new Path("/lib"))) {
+                    assertTrue(hasModuleAttribute(entry));
+                } else {
+                    assertFalse(hasModuleAttribute(entry));
+                }
+            }
+
+            Collection<IClasspathEntry> nonModularAppEntries =
+                    (Collection<IClasspathEntry>) method.invoke(buildSupport, appProject, deps, false);
+            for (IClasspathEntry entry : nonModularAppEntries) {
+                assertFalse(hasModuleAttribute(entry));
+            }
+        }
+    }
+
+    private void mockSourceFolder(IWorkspaceRoot workspaceRoot, IPath path, File dir) {
+        IFolder folder = mock(IFolder.class);
+        IFile moduleInfo = mock(IFile.class);
+        when(moduleInfo.exists()).thenReturn(false);
+        when(folder.getFile(new Path("module-info.java"))).thenReturn(moduleInfo);
+        when(folder.getLocation()).thenReturn(new Path(dir.getAbsolutePath()));
+        when(workspaceRoot.getFolder(path)).thenReturn(folder);
+    }
+
+    private boolean hasModuleAttribute(IClasspathEntry entry) {
+        return Arrays.stream(entry.getExtraAttributes())
+                .anyMatch(attr -> IClasspathAttribute.MODULE.equals(attr.getName())
+                        && "true".equals(attr.getValue()));
     }
 }

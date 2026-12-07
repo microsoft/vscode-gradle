@@ -21,9 +21,12 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import org.apache.commons.lang3.StringUtils;
+import org.eclipse.core.resources.IContainer;
 import org.eclipse.core.resources.IFolder;
 import org.eclipse.core.resources.IProject;
 import org.eclipse.core.resources.IResource;
+import org.eclipse.core.resources.IWorkspace;
+import org.eclipse.core.resources.IWorkspaceRoot;
 import org.eclipse.core.runtime.CoreException;
 import org.eclipse.core.runtime.IPath;
 import org.eclipse.core.runtime.IProgressMonitor;
@@ -35,6 +38,7 @@ import org.eclipse.jdt.core.IClasspathAttribute;
 import org.eclipse.jdt.core.IClasspathEntry;
 import org.eclipse.jdt.core.IJavaProject;
 import org.eclipse.jdt.core.JavaCore;
+import org.eclipse.jdt.core.JavaModelException;
 import org.eclipse.jdt.internal.core.ClasspathEntry;
 import org.eclipse.jdt.launching.IVMInstall;
 import org.eclipse.jdt.launching.JavaRuntime;
@@ -84,6 +88,7 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
 
     private static final Pattern GRADLE_FILE_EXT = Pattern.compile("^.*\\.gradle(\\.kts)?$");
     private static final String GRADLE_PROPERTIES = "gradle.properties";
+    private static final String MODULE_INFO_JAVA = "module-info.java";
 
     /**
      * The kind of the output uri for source output.
@@ -238,11 +243,9 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             .stream()
             .collect(Collectors.toMap(IClasspathEntry::getPath, Function.identity(), (e1, e2) -> e1, LinkedHashMap::new));
 
-        // Detect modularity using the existing classpath state. The current classpath
-        // already contains the source roots from the previous import/update, so
-        // getOwnModuleDescription() will correctly find module-info.java without
-        // needing to set a source-only classpath first.
-        boolean isModular = javaProject.getOwnModuleDescription() != null;
+        // Detect modularity from the newly collected source entries rather than the
+        // existing classpath state, which has no source roots yet on the first import.
+        boolean isModular = isModular(project, classpathMap.values());
 
         setProjectJdk(classpathMap, buildTargets, javaProject, isModular);
 
@@ -275,7 +278,7 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
         for (BuildTarget buildTarget : buildTargets) {
             projectDependencies.addAll(buildTarget.getDependencies());
         }
-        for (IClasspathEntry entry : getProjectDependencyEntries(project, projectDependencies)) {
+        for (IClasspathEntry entry : getProjectDependencyEntries(project, projectDependencies, isModular)) {
             classpathMap.putIfAbsent(entry.getPath(), entry);
         }
 
@@ -443,8 +446,8 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             .stream()
             .collect(Collectors.toMap(IClasspathEntry::getPath, Function.identity(), (e1, e2) -> e1, LinkedHashMap::new));
 
-        // Detect modularity using the existing classpath state (same rationale as updateClasspath).
-        boolean isModular = javaProject.getOwnModuleDescription() != null;
+        // Detect modularity from the newly collected source entries (same rationale as updateClasspath).
+        boolean isModular = isModular(project, classpathMap.values());
 
         setProjectJdk(classpathMap, buildTargets, javaProject, isModular);
 
@@ -512,14 +515,16 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
         }
         IClasspathEntry[] oldClasspath = javaProject.getRawClasspath();
         List<IClasspathEntry> classpath = new LinkedList<>(Arrays.asList(oldClasspath));
-        classpath.addAll(getProjectDependencyEntries(project, projectDependencies));
+        boolean isModular = isModularProject(project);
+        classpath.addAll(getProjectDependencyEntries(project, projectDependencies, isModular));
         IClasspathEntry[] newClasspath = classpath.toArray(IClasspathEntry[]::new);
         if (!Arrays.equals(oldClasspath, newClasspath)) {
             javaProject.setRawClasspath(newClasspath, javaProject.getOutputLocation(), monitor);
         }
     }
 
-    private Collection<IClasspathEntry> getProjectDependencyEntries(IProject project, Set<BuildTargetIdentifier> projectDependencies) {
+    private Collection<IClasspathEntry> getProjectDependencyEntries(IProject project,
+            Set<BuildTargetIdentifier> projectDependencies, boolean isModular) {
         Map<String, IClasspathEntry> projectEntryMap = new LinkedHashMap<>();
         for (BuildTargetIdentifier dependency : projectDependencies) {
             URI uri = Utils.getUriWithoutQuery(dependency.getUri());
@@ -532,16 +537,80 @@ public class GradleBuildServerBuildSupport implements IBuildSupport {
             }
             String projectName = dependencyProject.getName();
             if (!Objects.equals(project, dependencyProject) && !projectEntryMap.containsKey(projectName)) {
+                List<IClasspathAttribute> attributes = new LinkedList<>();
+                if (isModular && isModularProject(dependencyProject)) {
+                    attributes.add(modularAttribute);
+                }
+                attributes.add(buildServerAttribute);
                 projectEntryMap.put(projectName, JavaCore.newProjectEntry(
                     dependencyProject.getFullPath(),
                     ClasspathEntry.NO_ACCESS_RULES,
                     true,
-                    new IClasspathAttribute[] { buildServerAttribute },
+                    attributes.toArray(new IClasspathAttribute[0]),
                     false
                 ));
             }
         }
         return projectEntryMap.values();
+    }
+
+    private boolean isModularProject(IProject project) {
+        if (project == null) {
+            return false;
+        }
+        IJavaProject javaProject = JavaCore.create(project);
+        if (javaProject == null || !javaProject.exists()) {
+            return false;
+        }
+        try {
+            if (javaProject.getOwnModuleDescription() != null) {
+                return true;
+            }
+            return isModular(project, Arrays.asList(javaProject.getRawClasspath()));
+        } catch (JavaModelException e) {
+            JavaLanguageServerPlugin.logException(e);
+            return false;
+        }
+    }
+
+    private boolean isModular(IProject project, Collection<IClasspathEntry> sourceEntries) {
+        IWorkspace workspace = project.getWorkspace();
+        if (workspace == null) {
+            return false;
+        }
+        IWorkspaceRoot workspaceRoot = workspace.getRoot();
+        for (IClasspathEntry entry : sourceEntries) {
+            if (entry.getEntryKind() != IClasspathEntry.CPE_SOURCE) {
+                continue;
+            }
+            if (hasAttribute(entry, resourceAttribute) || hasAttribute(entry, testAttribute)) {
+                continue;
+            }
+            IPath entryPath = entry.getPath();
+            IContainer container = entryPath.equals(project.getFullPath())
+                    ? project
+                    : workspaceRoot.getFolder(entryPath);
+            if (container != null) {
+                if (container.getFile(new Path(MODULE_INFO_JAVA)).exists()) {
+                    return true;
+                }
+                IPath location = container.getLocation();
+                if (location != null && location.append(MODULE_INFO_JAVA).toFile().exists()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private boolean hasAttribute(IClasspathEntry entry, IClasspathAttribute attribute) {
+        for (IClasspathAttribute attr : entry.getExtraAttributes()) {
+            if (Objects.equals(attr.getName(), attribute.getName())
+                    && Objects.equals(attr.getValue(), attribute.getValue())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     @Override
