@@ -18,16 +18,21 @@ import * as path from "path";
 import * as fse from "fs-extra";
 import { GradleTestRunner } from "./GradleTestRunner";
 import { TaskServerClient } from "../client";
+import { isJavaLanguageSupportExtensionActivated } from "../util/compat";
+import { logger } from "../logger";
 
 const APPEND_BUILD_LOG_CMD = "_java.gradle.buildServer.appendBuildLog";
 const LOG_CMD = "_java.gradle.buildServer.log";
 const SEND_TELEMETRY_CMD = "_java.gradle.buildServer.sendTelemetry";
+const REFRESH_GENERATED_SOURCES_CMD = "java.gradle.refreshGeneratedSources";
+const REFRESH_GENERATED_SOURCES_DEBOUNCE_MS = 300;
 
 export class BuildServerController implements Disposable {
     private disposable: Disposable;
     private buildOutputChannel: OutputChannel;
     private logOutputChannel: OutputChannel;
     private gradleTestRunner: GradleTestRunner | undefined;
+    private readonly refreshGeneratedSourcesTimers = new Map<string, NodeJS.Timeout>();
 
     public constructor(readonly context: ExtensionContext) {
         this.buildOutputChannel = window.createOutputChannel("Build Server for Gradle (Build)", "gradle-build");
@@ -129,7 +134,36 @@ export class BuildServerController implements Disposable {
     }
 
     public dispose() {
+        for (const timer of this.refreshGeneratedSourcesTimers.values()) {
+            clearTimeout(timer);
+        }
+        this.refreshGeneratedSourcesTimers.clear();
         this.disposable.dispose();
+    }
+
+    public scheduleRefreshGeneratedSources(
+        projectFolder?: string,
+        delayMs = REFRESH_GENERATED_SOURCES_DEBOUNCE_MS
+    ): void {
+        const bspEnabled = workspace.getConfiguration("java").get<string>("gradle.buildServer.enabled", "on");
+        if (bspEnabled.toLowerCase() !== "on" || !isJavaLanguageSupportExtensionActivated()) {
+            return;
+        }
+        const key = projectFolder ?? "";
+        const existing = this.refreshGeneratedSourcesTimers.get(key);
+        if (existing) {
+            clearTimeout(existing);
+        }
+        const timer = setTimeout(() => {
+            this.refreshGeneratedSourcesTimers.delete(key);
+            const args = projectFolder
+                ? [REFRESH_GENERATED_SOURCES_CMD, projectFolder]
+                : [REFRESH_GENERATED_SOURCES_CMD];
+            void Promise.resolve(commands.executeCommand("java.execute.workspaceCommand", ...args)).catch((err) => {
+                logger.debug("Failed to refresh generated Java sources:", err);
+            });
+        }, delayMs);
+        this.refreshGeneratedSourcesTimers.set(key, timer);
     }
 
     public getGradleTestRunner(testRunnerApi: any, client: TaskServerClient): GradleTestRunner {

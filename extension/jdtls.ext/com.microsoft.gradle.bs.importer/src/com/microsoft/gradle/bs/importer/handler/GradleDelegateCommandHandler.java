@@ -21,6 +21,7 @@ import org.eclipse.lsp4j.jsonrpc.ResponseErrorException;
 import com.microsoft.gradle.bs.importer.BuildServerConnection;
 import com.microsoft.gradle.bs.importer.ImporterPlugin;
 import com.microsoft.gradle.bs.importer.Utils;
+import com.microsoft.gradle.bs.importer.builder.GeneratedSourcesRefresher;
 
 import ch.epfl.scala.bsp4j.BuildTarget;
 import ch.epfl.scala.bsp4j.BuildTargetIdentifier;
@@ -60,6 +61,12 @@ public class GradleDelegateCommandHandler implements IDelegateCommandHandler {
                     }
                     notifyTestRequestComplete(initScriptPath);
                 });
+                return null;
+            case "java.gradle.refreshGeneratedSources":
+                String rootProjectPath = (arguments != null && !arguments.isEmpty() && arguments.get(0) instanceof String)
+                    ? (String) arguments.get(0)
+                    : null;
+                GeneratedSourcesRefresher.refreshWorkspaceProjects(rootProjectPath, monitor);
                 return null;
             default:
                 break;

@@ -39,6 +39,7 @@ import org.mockito.MockedStatic;
 import com.microsoft.gradle.bs.importer.BuildServerConnection;
 import com.microsoft.gradle.bs.importer.ImporterPlugin;
 import com.microsoft.gradle.bs.importer.Utils;
+import com.microsoft.gradle.bs.importer.builder.GeneratedSourcesRefresher;
 
 import ch.epfl.scala.bsp4j.BuildTarget;
 import ch.epfl.scala.bsp4j.BuildTargetIdentifier;
@@ -165,6 +166,15 @@ public class GradleDelegateCommandHandlerTest {
         secondRequest.complete(new TestResult(StatusCode.ERROR));
         verifyCompletion("second-script");
         assertFalse(request.isDone());
+    }
+
+    @Test
+    public void delegatesRefreshGeneratedSourcesCommand() throws Exception {
+        try (MockedStatic<GeneratedSourcesRefresher> refresher = mockStatic(GeneratedSourcesRefresher.class)) {
+            assertNull(handler.executeCommand("java.gradle.refreshGeneratedSources",
+                List.of("/workspace/demo"), null));
+            refresher.verify(() -> GeneratedSourcesRefresher.refreshWorkspaceProjects("/workspace/demo", null));
+        }
     }
 
     private Object submit(String initScriptPath) throws Exception {
