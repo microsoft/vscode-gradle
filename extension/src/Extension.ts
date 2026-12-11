@@ -293,6 +293,10 @@ export class Extension {
         });
         this.gradleTaskManager.onDidEndTask(async (task: vscode.Task) => {
             await vscode.commands.executeCommand(COMMAND_RENDER_TASK, task);
+            const definition = task.definition as GradleTaskDefinition;
+            this.buildServerController.scheduleRefreshGeneratedSources(
+                definition.projectFolder || definition.workspaceFolder
+            );
         });
     }
 

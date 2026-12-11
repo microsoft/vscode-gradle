@@ -26,6 +26,7 @@ import org.eclipse.core.runtime.IProgressMonitor;
 import org.eclipse.core.runtime.NullProgressMonitor;
 import org.eclipse.core.runtime.Path;
 import org.eclipse.core.runtime.Status;
+import org.eclipse.jdt.core.IClasspathAttribute;
 import org.eclipse.jdt.core.IClasspathEntry;
 import org.eclipse.jdt.core.IJavaProject;
 import org.eclipse.jdt.ls.core.internal.ProjectUtils;
@@ -136,6 +137,28 @@ public class BuildServerBuilderTest {
         doThrow(failure).when(output).refreshLocal(IResource.DEPTH_INFINITE, monitor);
 
         assertSame(failure, assertThrows(CoreException.class, () -> refreshOutputs(app)));
+    }
+
+    @Test
+    public void refreshesOptionalGeneratedSourceFoldersDuringBuild() throws Exception {
+        IJavaProject app = project("app");
+        IPath generatedPath = new Path("build/generated/sources/annotationProcessor/java/main");
+        IClasspathEntry generatedSource = source(new Path("/app").append(MAIN_OUTPUT));
+        when(generatedSource.getPath()).thenReturn(new Path("/app").append(generatedPath));
+        IClasspathAttribute optional = mock(IClasspathAttribute.class);
+        when(optional.getName()).thenReturn(IClasspathAttribute.OPTIONAL);
+        when(optional.getValue()).thenReturn("true");
+        when(generatedSource.getExtraAttributes()).thenReturn(new IClasspathAttribute[] {optional});
+        classpath(app, generatedSource);
+
+        IFolder generatedFolder = mock(IFolder.class);
+        when(generatedFolder.getProjectRelativePath()).thenReturn(generatedPath);
+        when(app.getProject().getFolder(generatedPath)).thenReturn(generatedFolder);
+
+        refreshOutputs(app);
+
+        verify(mainOutput(app)).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+        verify(generatedFolder).refreshLocal(IResource.DEPTH_INFINITE, monitor);
     }
 
     private IJavaProject project(String name) throws Exception {
