@@ -106,20 +106,63 @@ public class GeneratedSourcesRefresherTest {
     }
 
     @Test
-    public void refreshesHighestDivergentAncestorWhenGeneratorRecreatesBuildDir() throws Exception {
+    public void registersMissingAncestorsShallowlyAndRefreshesLeafWhenGeneratorRecreatesBuildDir() throws Exception {
         File projectDir = tempDir.newFolder("demo");
         File generatedOnDisk = new File(projectDir, "build/generated/java");
         Files.createDirectories(generatedOnDisk.toPath());
         // Disk has build/generated/java, but VFS still thinks build/ does not exist.
         IProject project = mockProject("demo", projectDir);
         IFolder buildFolder = mockFolder(project, new Path("build"), new File(projectDir, "build"), false);
+        IFolder generatedParent = mockFolder(project, new Path("build/generated"),
+            new File(projectDir, "build/generated"), false);
         IFolder generatedLeaf = mockFolder(project, new Path("build/generated/java"), generatedOnDisk, false);
 
         IJavaProject javaProject = mockJavaProject(project, optionalSource("/demo/build/generated/java"));
 
         assertTrue(GeneratedSourcesRefresher.refreshOptionalSourceEntries(javaProject, monitor));
-        verify(buildFolder).refreshLocal(IResource.DEPTH_INFINITE, monitor);
-        verify(generatedLeaf, never()).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+        verify(buildFolder).refreshLocal(IResource.DEPTH_ZERO, monitor);
+        verify(generatedParent).refreshLocal(IResource.DEPTH_ZERO, monitor);
+        verify(generatedLeaf).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+        verify(buildFolder, never()).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+    }
+
+    @Test
+    public void skipsOptionalResourceEntries() throws Exception {
+        File projectDir = tempDir.newFolder("demo-res");
+        File resourcesOnDisk = new File(projectDir, "src/main/resources");
+        Files.createDirectories(resourcesOnDisk.toPath());
+        IProject project = mockProject("demo-res", projectDir);
+        IFolder resourcesLeaf = mockFolder(project, new Path("src/main/resources"), resourcesOnDisk, true);
+        IJavaProject javaProject = mockJavaProject(project, optionalResource("/demo-res/src/main/resources"));
+
+        projectUtils.when(ProjectUtils::getAllProjects).thenReturn(new IProject[] {project});
+        utils.when(() -> Utils.isGradleBuildServerProject(project)).thenReturn(true);
+        projectUtils.when(() -> ProjectUtils.getJavaProject(project)).thenReturn(javaProject);
+
+        JavaLanguageServerPlugin plugin = mock(JavaLanguageServerPlugin.class);
+        JDTLanguageServer protocol = mock(JDTLanguageServer.class);
+        when(plugin.getProtocol()).thenReturn(protocol);
+        javaPlugin.when(JavaLanguageServerPlugin::getInstance).thenReturn(plugin);
+
+        assertFalse(GeneratedSourcesRefresher.refreshOptionalSourceEntries(javaProject, monitor));
+        GeneratedSourcesRefresher.refreshWorkspaceProjects(null, monitor);
+
+        verify(resourcesLeaf, never()).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+        verify(protocol, never()).validateDocument(org.mockito.ArgumentMatchers.any());
+    }
+
+    @Test
+    public void skipsRefreshWhenMonitorIsCanceled() throws Exception {
+        File projectDir = tempDir.newFolder("demo-canceled");
+        IProgressMonitor canceledMonitor = new NullProgressMonitor();
+        canceledMonitor.setCanceled(true);
+        BuildServerConnection connection = mockConnection(buildTarget(projectDir, "demo:main"));
+        importerPlugin.when(() -> ImporterPlugin.getBuildServerConnection(Path.fromOSString(projectDir.getAbsolutePath())))
+            .thenReturn(connection);
+
+        GeneratedSourcesRefresher.refreshWorkspaceProjects(projectDir.getAbsolutePath(), canceledMonitor);
+
+        verify(connection, never()).workspaceBuildTargets();
     }
 
     @Test
@@ -369,6 +412,20 @@ public class GeneratedSourcesRefresherTest {
         when(optional.getName()).thenReturn(IClasspathAttribute.OPTIONAL);
         when(optional.getValue()).thenReturn("true");
         when(entry.getExtraAttributes()).thenReturn(new IClasspathAttribute[] {optional});
+        return entry;
+    }
+
+    private IClasspathEntry optionalResource(String fullPath) {
+        IClasspathEntry entry = mock(IClasspathEntry.class);
+        when(entry.getEntryKind()).thenReturn(IClasspathEntry.CPE_SOURCE);
+        when(entry.getPath()).thenReturn(new Path(fullPath));
+        IClasspathAttribute optional = mock(IClasspathAttribute.class);
+        when(optional.getName()).thenReturn(IClasspathAttribute.OPTIONAL);
+        when(optional.getValue()).thenReturn("true");
+        IClasspathAttribute resource = mock(IClasspathAttribute.class);
+        when(resource.getName()).thenReturn("resource");
+        when(resource.getValue()).thenReturn("true");
+        when(entry.getExtraAttributes()).thenReturn(new IClasspathAttribute[] {optional, resource});
         return entry;
     }
 }

@@ -118,6 +118,11 @@ public class BuildServerBuilder extends IncrementalProjectBuilder {
             }
         }
 
-        GeneratedSourcesRefresher.refreshOptionalSourceEntries(project, rawClasspath, monitor);
+        try {
+            GeneratedSourcesRefresher.refreshOptionalSourceEntries(project, rawClasspath, monitor);
+        } catch (CoreException e) {
+            JavaLanguageServerPlugin.logException(
+                "Failed to refresh generated sources for project: " + project.getName(), e);
+        }
     }
 }

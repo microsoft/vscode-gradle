@@ -9,6 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import org.eclipse.core.resources.IFolder;
 import org.eclipse.core.resources.IProject;
@@ -37,6 +40,8 @@ import ch.epfl.scala.bsp4j.WorkspaceBuildTargetsResult;
 
 public final class GeneratedSourcesRefresher {
 
+    private static final long BSP_TARGETS_TIMEOUT_SECONDS = 10;
+
     private GeneratedSourcesRefresher() {}
 
     /**
@@ -44,13 +49,16 @@ public final class GeneratedSourcesRefresher {
      * and re-validates open Java buffers belonging to those projects when any folder was refreshed.
      */
     public static void refreshWorkspaceProjects(String rootProjectPath, IProgressMonitor monitor) {
+        if (isCanceled(monitor)) {
+            return;
+        }
         Map<URI, List<BuildTarget>> targetsByProjectUri = null;
         if (rootProjectPath != null && !rootProjectPath.isBlank()) {
             Path normalizedRoot = toNormalizedPath(rootProjectPath);
             if (normalizedRoot == null) {
                 return;
             }
-            targetsByProjectUri = resolveBuildTargets(normalizedRoot);
+            targetsByProjectUri = resolveBuildTargets(normalizedRoot, monitor);
             if (targetsByProjectUri == null) {
                 return;
             }
@@ -60,6 +68,9 @@ public final class GeneratedSourcesRefresher {
         boolean anyRefreshed = false;
 
         for (IProject project : ProjectUtils.getAllProjects()) {
+            if (isCanceled(monitor)) {
+                return;
+            }
             if (!project.isAccessible() || !Utils.isGradleBuildServerProject(project)) {
                 continue;
             }
@@ -81,7 +92,7 @@ public final class GeneratedSourcesRefresher {
             }
         }
 
-        if (anyRefreshed) {
+        if (anyRefreshed && !isCanceled(monitor)) {
             validateOpenBuffers(matchedProjects);
         }
     }
@@ -102,6 +113,9 @@ public final class GeneratedSourcesRefresher {
         boolean refreshed = false;
 
         for (IClasspathEntry cp : rawClasspath) {
+            if (isCanceled(monitor)) {
+                break;
+            }
             if (cp.getEntryKind() != IClasspathEntry.CPE_SOURCE || !isOptionalSourceEntry(cp)) {
                 continue;
             }
@@ -110,19 +124,9 @@ public final class GeneratedSourcesRefresher {
                 continue;
             }
             IPath relativePath = entryPath.removeFirstSegments(1);
-            IFolder target = resolveRefreshTarget(project, relativePath);
-            if (target == null) {
-                continue;
+            if (refreshEntryFolder(project, relativePath, refreshedPaths, monitor)) {
+                refreshed = true;
             }
-            IPath targetPath = target.getProjectRelativePath();
-            if (isAlreadyCovered(refreshedPaths, targetPath)) {
-                continue;
-            }
-            target.refreshLocal(IResource.DEPTH_INFINITE, monitor);
-            if (targetPath != null) {
-                refreshedPaths.add(targetPath);
-            }
-            refreshed = true;
         }
         return refreshed;
     }
@@ -132,21 +136,29 @@ public final class GeneratedSourcesRefresher {
         if (attributes == null) {
             return false;
         }
+        boolean optional = false;
         for (IClasspathAttribute attr : attributes) {
             if (IClasspathAttribute.OPTIONAL.equals(attr.getName()) && "true".equals(attr.getValue())) {
-                return true;
+                optional = true;
+            } else if ("resource".equals(attr.getName()) && "true".equals(attr.getValue())) {
+                return false;
             }
         }
-        return false;
+        return optional;
     }
 
     /**
-     * Resolves the highest project-relative folder whose VFS existence disagrees with the filesystem
-     * (for example, when {@code clean} deletes {@code build/} or a generator recreates it). When all
-     * ancestors agree, refreshes the leaf folder if it exists, or returns {@code null} if absent on
-     * both sides.
+     * Syncs an optional generated-source folder with disk:
+     * <ul>
+     * <li>If an ancestor exists in VFS but was deleted on disk (e.g., {@code clean}), refreshes that
+     *     highest divergent ancestor with {@link IResource#DEPTH_INFINITE} to prune stale VFS state.</li>
+     * <li>If the leaf exists on disk (or has no local path), registers any missing ancestor folders
+     *     with {@link IResource#DEPTH_ZERO} (avoiding indexing unrelated {@code build/} subdirectories)
+     *     and refreshes the leaf with {@link IResource#DEPTH_INFINITE}.</li>
+     * </ul>
      */
-    static IFolder resolveRefreshTarget(IProject project, IPath relativePath) {
+    private static boolean refreshEntryFolder(IProject project, IPath relativePath, Set<IPath> refreshedPaths,
+            IProgressMonitor monitor) throws CoreException {
         int segments = relativePath.segmentCount();
         for (int i = 1; i <= segments; i++) {
             IFolder candidate = project.getFolder(relativePath.uptoSegment(i));
@@ -154,28 +166,48 @@ public final class GeneratedSourcesRefresher {
                 continue;
             }
             IPath location = candidate.getLocation();
-            if (location == null) {
-                if (i == segments) {
-                    return candidate;
+            if (location != null && candidate.exists() && !location.toFile().exists()) {
+                IPath candidatePath = candidate.getProjectRelativePath();
+                if (isAlreadyCovered(refreshedPaths, candidatePath)) {
+                    return false;
                 }
-                continue;
-            }
-            boolean vfsExists = candidate.exists();
-            boolean diskExists = location.toFile().exists();
-            if (vfsExists != diskExists) {
-                return candidate;
+                candidate.refreshLocal(IResource.DEPTH_INFINITE, monitor);
+                if (candidatePath != null) {
+                    refreshedPaths.add(candidatePath);
+                }
+                return true;
             }
         }
 
         IFolder leaf = project.getFolder(relativePath);
         if (leaf == null) {
-            return null;
+            return false;
         }
-        IPath location = leaf.getLocation();
-        if (location == null || leaf.exists()) {
-            return leaf;
+        IPath leafPath = leaf.getProjectRelativePath();
+        if (isAlreadyCovered(refreshedPaths, leafPath)) {
+            return false;
         }
-        return null;
+        IPath leafLocation = leaf.getLocation();
+        if (leafLocation != null && !leaf.exists() && !leafLocation.toFile().exists()) {
+            return false;
+        }
+
+        for (int i = 1; i < segments; i++) {
+            IFolder ancestor = project.getFolder(relativePath.uptoSegment(i));
+            if (ancestor == null || ancestor.exists()) {
+                continue;
+            }
+            IPath ancestorLocation = ancestor.getLocation();
+            if (ancestorLocation == null || ancestorLocation.toFile().exists()) {
+                ancestor.refreshLocal(IResource.DEPTH_ZERO, monitor);
+            }
+        }
+
+        leaf.refreshLocal(IResource.DEPTH_INFINITE, monitor);
+        if (leafPath != null) {
+            refreshedPaths.add(leafPath);
+        }
+        return true;
     }
 
     private static boolean isAlreadyCovered(Set<IPath> refreshedPaths, IPath targetPath) {
@@ -226,7 +258,10 @@ public final class GeneratedSourcesRefresher {
         }
     }
 
-    private static Map<URI, List<BuildTarget>> resolveBuildTargets(Path normalizedRoot) {
+    private static Map<URI, List<BuildTarget>> resolveBuildTargets(Path normalizedRoot, IProgressMonitor monitor) {
+        if (isCanceled(monitor)) {
+            return null;
+        }
         IPath requestedPath = org.eclipse.core.runtime.Path.fromOSString(normalizedRoot.toString());
         BuildServerConnection connection = null;
         try {
@@ -244,12 +279,15 @@ public final class GeneratedSourcesRefresher {
         }
 
         if (connection != null) {
-            return fetchTargetsByProjectUri(connection);
+            return fetchTargetsByProjectUri(connection, monitor);
         }
 
         URI requestedUri = normalizedRoot.toUri();
         for (Map.Entry<IPath, BuildServerConnection> entry : ImporterPlugin.getBuildServerConnections().entrySet()) {
-            Map<URI, List<BuildTarget>> targetsByProjectUri = fetchTargetsByProjectUri(entry.getValue());
+            if (isCanceled(monitor)) {
+                return null;
+            }
+            Map<URI, List<BuildTarget>> targetsByProjectUri = fetchTargetsByProjectUri(entry.getValue(), monitor);
             if (targetsByProjectUri == null) {
                 continue;
             }
@@ -261,19 +299,38 @@ public final class GeneratedSourcesRefresher {
         return null;
     }
 
-    private static Map<URI, List<BuildTarget>> fetchTargetsByProjectUri(BuildServerConnection connection) {
+    private static Map<URI, List<BuildTarget>> fetchTargetsByProjectUri(BuildServerConnection connection,
+            IProgressMonitor monitor) {
+        if (isCanceled(monitor)) {
+            return null;
+        }
         try {
             CompletableFuture<WorkspaceBuildTargetsResult> future = connection.workspaceBuildTargets();
-            WorkspaceBuildTargetsResult result = future != null ? future.join() : null;
+            WorkspaceBuildTargetsResult result = future != null
+                ? future.get(BSP_TARGETS_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                : null;
             if (result == null || result.getTargets() == null) {
                 return null;
             }
             return Utils.getBuildTargetsMappedByProjectPath(result);
-        } catch (Exception e) {
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            JavaLanguageServerPlugin.logException(
+                "Interrupted while fetching BSP build targets for generated sources refresh", e);
+            return null;
+        } catch (TimeoutException e) {
+            JavaLanguageServerPlugin.logException(
+                "Timed out fetching BSP build targets for generated sources refresh", e);
+            return null;
+        } catch (ExecutionException | RuntimeException e) {
             JavaLanguageServerPlugin.logException(
                 "Failed to fetch BSP build targets for generated sources refresh", e);
             return null;
         }
+    }
+
+    private static boolean isCanceled(IProgressMonitor monitor) {
+        return monitor != null && monitor.isCanceled();
     }
 
     private static boolean belongsToBuild(IProject project, Map<URI, List<BuildTarget>> targetsByProjectUri) {
