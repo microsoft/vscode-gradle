@@ -1,16 +1,21 @@
 package com.microsoft.gradle.bs.importer.builder;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.io.File;
 import java.nio.file.Files;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.stream.Collectors;
 
 import org.eclipse.core.resources.IFolder;
 import org.eclipse.core.resources.IProject;
@@ -37,7 +42,13 @@ import org.junit.rules.TemporaryFolder;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockedStatic;
 
+import com.microsoft.gradle.bs.importer.BuildServerConnection;
+import com.microsoft.gradle.bs.importer.ImporterPlugin;
 import com.microsoft.gradle.bs.importer.Utils;
+
+import ch.epfl.scala.bsp4j.BuildTarget;
+import ch.epfl.scala.bsp4j.BuildTargetIdentifier;
+import ch.epfl.scala.bsp4j.WorkspaceBuildTargetsResult;
 
 public class GeneratedSourcesRefresherTest {
 
@@ -47,6 +58,7 @@ public class GeneratedSourcesRefresherTest {
     private final IProgressMonitor monitor = new NullProgressMonitor();
     private MockedStatic<ProjectUtils> projectUtils;
     private MockedStatic<Utils> utils;
+    private MockedStatic<ImporterPlugin> importerPlugin;
     private MockedStatic<JavaCore> javaCore;
     private MockedStatic<JavaLanguageServerPlugin> javaPlugin;
     private MockedStatic<JDTUtils> jdtUtils;
@@ -55,9 +67,16 @@ public class GeneratedSourcesRefresherTest {
     public void setUp() {
         projectUtils = mockStatic(ProjectUtils.class);
         utils = mockStatic(Utils.class);
+        importerPlugin = mockStatic(ImporterPlugin.class);
         javaCore = mockStatic(JavaCore.class);
         javaPlugin = mockStatic(JavaLanguageServerPlugin.class);
         jdtUtils = mockStatic(JDTUtils.class);
+        utils.when(() -> Utils.getBuildTargetsMappedByProjectPath(org.mockito.ArgumentMatchers.any(WorkspaceBuildTargetsResult.class)))
+            .thenCallRealMethod();
+        utils.when(() -> Utils.getBuildTargetsByProjectUri(org.mockito.ArgumentMatchers.anyMap(), org.mockito.ArgumentMatchers.any()))
+            .thenCallRealMethod();
+        utils.when(() -> Utils.getUriWithoutQuery(org.mockito.ArgumentMatchers.anyString()))
+            .thenCallRealMethod();
     }
 
     @After
@@ -65,6 +84,7 @@ public class GeneratedSourcesRefresherTest {
         jdtUtils.close();
         javaPlugin.close();
         javaCore.close();
+        importerPlugin.close();
         utils.close();
         projectUtils.close();
     }
@@ -148,6 +168,10 @@ public class GeneratedSourcesRefresherTest {
         jdtUtils.when(() -> JDTUtils.toURI(openMatched)).thenReturn("file:///root/App.java");
         jdtUtils.when(() -> JDTUtils.toURI(openUnrelated)).thenReturn("file:///other/Other.java");
 
+        BuildServerConnection connection = mockConnection(buildTarget(rootDir, "root:main"));
+        importerPlugin.when(() -> ImporterPlugin.getBuildServerConnection(Path.fromOSString(rootDir.getAbsolutePath())))
+            .thenReturn(connection);
+
         JavaLanguageServerPlugin plugin = mock(JavaLanguageServerPlugin.class);
         JDTLanguageServer protocol = mock(JDTLanguageServer.class);
         when(plugin.getProtocol()).thenReturn(protocol);
@@ -160,7 +184,156 @@ public class GeneratedSourcesRefresherTest {
 
         ArgumentCaptor<ValidateDocumentParams> captor = ArgumentCaptor.forClass(ValidateDocumentParams.class);
         verify(protocol).validateDocument(captor.capture());
-        org.junit.Assert.assertEquals("file:///root/App.java", captor.getValue().getTextDocument().getUri());
+        assertEquals("file:///root/App.java", captor.getValue().getTextDocument().getUri());
+    }
+
+    @Test
+    public void refreshesSiblingDirectorySubprojectByBspMembership() throws Exception {
+        File wsDir = tempDir.newFolder("ws");
+        File appDir = new File(wsDir, "app");
+        File libDir = new File(wsDir, "lib");
+        File otherDir = tempDir.newFolder("other");
+        File appGenerated = new File(appDir, "build/generated/java");
+        File libGenerated = new File(libDir, "build/generated/java");
+        Files.createDirectories(appGenerated.toPath());
+        Files.createDirectories(libGenerated.toPath());
+
+        IProject app = mockProject("app", appDir);
+        mockFolder(app, new Path("build"), new File(appDir, "build"), true);
+        mockFolder(app, new Path("build/generated"), new File(appDir, "build/generated"), true);
+        IFolder appLeaf = mockFolder(app, new Path("build/generated/java"), appGenerated, true);
+        IJavaProject appJava = mockJavaProject(app, optionalSource("/app/build/generated/java"));
+
+        IProject lib = mockProject("lib", libDir);
+        mockFolder(lib, new Path("build"), new File(libDir, "build"), true);
+        mockFolder(lib, new Path("build/generated"), new File(libDir, "build/generated"), true);
+        IFolder libLeaf = mockFolder(lib, new Path("build/generated/java"), libGenerated, true);
+        IJavaProject libJava = mockJavaProject(lib, optionalSource("/lib/build/generated/java"));
+
+        IProject unrelated = mockProject("other", otherDir);
+        IJavaProject unrelatedJava = mockJavaProject(unrelated, optionalSource("/other/build/generated/java"));
+
+        projectUtils.when(ProjectUtils::getAllProjects).thenReturn(new IProject[] {app, lib, unrelated});
+        utils.when(() -> Utils.isGradleBuildServerProject(app)).thenReturn(true);
+        utils.when(() -> Utils.isGradleBuildServerProject(lib)).thenReturn(true);
+        utils.when(() -> Utils.isGradleBuildServerProject(unrelated)).thenReturn(true);
+        projectUtils.when(() -> ProjectUtils.getJavaProject(app)).thenReturn(appJava);
+        projectUtils.when(() -> ProjectUtils.getJavaProject(lib)).thenReturn(libJava);
+        projectUtils.when(() -> ProjectUtils.getJavaProject(unrelated)).thenReturn(unrelatedJava);
+
+        BuildServerConnection connection = mockConnection(
+            buildTarget(appDir, "app:main"),
+            buildTarget(libDir, "lib:main"));
+        importerPlugin.when(() -> ImporterPlugin.getBuildServerConnection(Path.fromOSString(appDir.getAbsolutePath())))
+            .thenReturn(connection);
+
+        ICompilationUnit openApp = mock(ICompilationUnit.class);
+        when(openApp.getJavaProject()).thenReturn(appJava);
+        ICompilationUnit openLib = mock(ICompilationUnit.class);
+        when(openLib.getJavaProject()).thenReturn(libJava);
+        ICompilationUnit openOther = mock(ICompilationUnit.class);
+        when(openOther.getJavaProject()).thenReturn(unrelatedJava);
+        javaCore.when(() -> JavaCore.getWorkingCopies(null))
+            .thenReturn(new ICompilationUnit[] {openApp, openLib, openOther});
+        jdtUtils.when(() -> JDTUtils.toURI(openApp)).thenReturn("file:///ws/app/App.java");
+        jdtUtils.when(() -> JDTUtils.toURI(openLib)).thenReturn("file:///ws/lib/Lib.java");
+        jdtUtils.when(() -> JDTUtils.toURI(openOther)).thenReturn("file:///other/Other.java");
+
+        JavaLanguageServerPlugin plugin = mock(JavaLanguageServerPlugin.class);
+        JDTLanguageServer protocol = mock(JDTLanguageServer.class);
+        when(plugin.getProtocol()).thenReturn(protocol);
+        javaPlugin.when(JavaLanguageServerPlugin::getInstance).thenReturn(plugin);
+
+        GeneratedSourcesRefresher.refreshWorkspaceProjects(appDir.getAbsolutePath(), monitor);
+
+        verify(appLeaf).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+        verify(libLeaf).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+        verify(unrelatedJava, never()).getRawClasspath();
+
+        ArgumentCaptor<ValidateDocumentParams> captor = ArgumentCaptor.forClass(ValidateDocumentParams.class);
+        verify(protocol, times(2)).validateDocument(captor.capture());
+        List<String> validatedUris = captor.getAllValues().stream()
+            .map(p -> p.getTextDocument().getUri())
+            .collect(Collectors.toList());
+        assertEquals(List.of("file:///ws/app/App.java", "file:///ws/lib/Lib.java"), validatedUris);
+    }
+
+    @Test
+    public void refreshesSiblingSubprojectBuildWhenInvokedFromSiblingPath() throws Exception {
+        File wsDir = tempDir.newFolder("ws-sibling");
+        File appDir = new File(wsDir, "app");
+        File libDir = new File(wsDir, "lib");
+        File libGenerated = new File(libDir, "build/generated/java");
+        Files.createDirectories(appDir.toPath());
+        Files.createDirectories(libGenerated.toPath());
+
+        IProject app = mockProject("app", appDir);
+        IJavaProject appJava = mockJavaProject(app);
+
+        IProject lib = mockProject("lib", libDir);
+        mockFolder(lib, new Path("build"), new File(libDir, "build"), true);
+        mockFolder(lib, new Path("build/generated"), new File(libDir, "build/generated"), true);
+        IFolder libLeaf = mockFolder(lib, new Path("build/generated/java"), libGenerated, true);
+        IJavaProject libJava = mockJavaProject(lib, optionalSource("/lib/build/generated/java"));
+
+        projectUtils.when(ProjectUtils::getAllProjects).thenReturn(new IProject[] {app, lib});
+        utils.when(() -> Utils.isGradleBuildServerProject(app)).thenReturn(true);
+        utils.when(() -> Utils.isGradleBuildServerProject(lib)).thenReturn(true);
+        projectUtils.when(() -> ProjectUtils.getJavaProject(app)).thenReturn(appJava);
+        projectUtils.when(() -> ProjectUtils.getJavaProject(lib)).thenReturn(libJava);
+
+        BuildServerConnection connection = mockConnection(
+            buildTarget(appDir, "app:main"),
+            buildTarget(libDir, "lib:main"));
+        importerPlugin.when(ImporterPlugin::getBuildServerConnections)
+            .thenReturn(Map.of(Path.fromOSString(appDir.getAbsolutePath()), connection));
+
+        GeneratedSourcesRefresher.refreshWorkspaceProjects(libDir.getAbsolutePath(), monitor);
+
+        verify(libLeaf).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+    }
+
+    @Test
+    public void skipsRefreshWhenTaskPathDoesNotBelongToAnyBspBuild() throws Exception {
+        File wsDir = tempDir.newFolder("ws-unrelated");
+        File appDir = new File(wsDir, "app");
+        File otherDir = tempDir.newFolder("unrelated");
+        File appGenerated = new File(appDir, "build/generated/java");
+        Files.createDirectories(appGenerated.toPath());
+
+        IProject app = mockProject("app", appDir);
+        IFolder appLeaf = mockFolder(app, new Path("build/generated/java"), appGenerated, true);
+        IJavaProject appJava = mockJavaProject(app, optionalSource("/app/build/generated/java"));
+
+        projectUtils.when(ProjectUtils::getAllProjects).thenReturn(new IProject[] {app});
+        utils.when(() -> Utils.isGradleBuildServerProject(app)).thenReturn(true);
+        projectUtils.when(() -> ProjectUtils.getJavaProject(app)).thenReturn(appJava);
+
+        BuildServerConnection connection = mockConnection(buildTarget(appDir, "app:main"));
+        importerPlugin.when(ImporterPlugin::getBuildServerConnections)
+            .thenReturn(Map.of(Path.fromOSString(appDir.getAbsolutePath()), connection));
+
+        GeneratedSourcesRefresher.refreshWorkspaceProjects(otherDir.getAbsolutePath(), monitor);
+
+        verify(appJava, never()).getRawClasspath();
+        verify(appLeaf, never()).refreshLocal(IResource.DEPTH_INFINITE, monitor);
+    }
+
+    private BuildServerConnection mockConnection(BuildTarget... targets) {
+        BuildServerConnection connection = mock(BuildServerConnection.class);
+        WorkspaceBuildTargetsResult result = new WorkspaceBuildTargetsResult(List.of(targets));
+        when(connection.workspaceBuildTargets()).thenReturn(CompletableFuture.completedFuture(result));
+        return connection;
+    }
+
+    private BuildTarget buildTarget(File projectDir, String id) {
+        BuildTarget target = mock(BuildTarget.class);
+        String uri = projectDir.toURI().toString();
+        if (uri.endsWith("/")) {
+            uri = uri.substring(0, uri.length() - 1);
+        }
+        when(target.getId()).thenReturn(new BuildTargetIdentifier(uri + "?id=" + id));
+        return target;
     }
 
     private IProject mockProject(String name, File dir) {
@@ -168,6 +341,7 @@ public class GeneratedSourcesRefresherTest {
         when(project.getName()).thenReturn(name);
         when(project.isAccessible()).thenReturn(true);
         when(project.getLocation()).thenReturn(Path.fromOSString(dir.getAbsolutePath()));
+        when(project.getLocationURI()).thenReturn(dir.toURI());
         return project;
     }
 

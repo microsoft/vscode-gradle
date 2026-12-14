@@ -1,10 +1,14 @@
 package com.microsoft.gradle.bs.importer.builder;
 
+import java.net.URI;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 
 import org.eclipse.core.resources.IFolder;
 import org.eclipse.core.resources.IProject;
@@ -24,7 +28,12 @@ import org.eclipse.jdt.ls.core.internal.handlers.JDTLanguageServer;
 import org.eclipse.jdt.ls.core.internal.lsp.ValidateDocumentParams;
 import org.eclipse.lsp4j.TextDocumentIdentifier;
 
+import com.microsoft.gradle.bs.importer.BuildServerConnection;
+import com.microsoft.gradle.bs.importer.ImporterPlugin;
 import com.microsoft.gradle.bs.importer.Utils;
+
+import ch.epfl.scala.bsp4j.BuildTarget;
+import ch.epfl.scala.bsp4j.WorkspaceBuildTargetsResult;
 
 public final class GeneratedSourcesRefresher {
 
@@ -35,7 +44,18 @@ public final class GeneratedSourcesRefresher {
      * and re-validates open Java buffers belonging to those projects when any folder was refreshed.
      */
     public static void refreshWorkspaceProjects(String rootProjectPath, IProgressMonitor monitor) {
-        Path normalizedRoot = toNormalizedPath(rootProjectPath);
+        Map<URI, List<BuildTarget>> targetsByProjectUri = null;
+        if (rootProjectPath != null && !rootProjectPath.isBlank()) {
+            Path normalizedRoot = toNormalizedPath(rootProjectPath);
+            if (normalizedRoot == null) {
+                return;
+            }
+            targetsByProjectUri = resolveBuildTargets(normalizedRoot);
+            if (targetsByProjectUri == null) {
+                return;
+            }
+        }
+
         Set<IProject> matchedProjects = new LinkedHashSet<>();
         boolean anyRefreshed = false;
 
@@ -43,7 +63,7 @@ public final class GeneratedSourcesRefresher {
             if (!project.isAccessible() || !Utils.isGradleBuildServerProject(project)) {
                 continue;
             }
-            if (normalizedRoot != null && !matchesProjectRoot(project, normalizedRoot)) {
+            if (targetsByProjectUri != null && !belongsToBuild(project, targetsByProjectUri)) {
                 continue;
             }
             matchedProjects.add(project);
@@ -206,12 +226,73 @@ public final class GeneratedSourcesRefresher {
         }
     }
 
-    private static boolean matchesProjectRoot(IProject project, Path normalizedRoot) {
-        IPath projectLocation = project.getLocation();
-        if (projectLocation == null) {
+    private static Map<URI, List<BuildTarget>> resolveBuildTargets(Path normalizedRoot) {
+        IPath requestedPath = org.eclipse.core.runtime.Path.fromOSString(normalizedRoot.toString());
+        BuildServerConnection connection = null;
+        try {
+            connection = ImporterPlugin.getBuildServerConnection(requestedPath);
+            if (connection == null) {
+                IPath workspaceRoot = ProjectUtils.findBelongedWorkspaceRoot(requestedPath);
+                if (workspaceRoot != null) {
+                    connection = ImporterPlugin.getBuildServerConnection(workspaceRoot);
+                }
+            }
+        } catch (CoreException e) {
+            JavaLanguageServerPlugin.logException(
+                "Failed to get build server connection for project path: " + normalizedRoot, e);
+            return null;
+        }
+
+        if (connection != null) {
+            return fetchTargetsByProjectUri(connection);
+        }
+
+        URI requestedUri = normalizedRoot.toUri();
+        for (Map.Entry<IPath, BuildServerConnection> entry : ImporterPlugin.getBuildServerConnections().entrySet()) {
+            Map<URI, List<BuildTarget>> targetsByProjectUri = fetchTargetsByProjectUri(entry.getValue());
+            if (targetsByProjectUri == null) {
+                continue;
+            }
+            if (isPathUnderRoot(normalizedRoot, entry.getKey())
+                    || !Utils.getBuildTargetsByProjectUri(targetsByProjectUri, requestedUri).isEmpty()) {
+                return targetsByProjectUri;
+            }
+        }
+        return null;
+    }
+
+    private static Map<URI, List<BuildTarget>> fetchTargetsByProjectUri(BuildServerConnection connection) {
+        try {
+            CompletableFuture<WorkspaceBuildTargetsResult> future = connection.workspaceBuildTargets();
+            WorkspaceBuildTargetsResult result = future != null ? future.join() : null;
+            if (result == null || result.getTargets() == null) {
+                return null;
+            }
+            return Utils.getBuildTargetsMappedByProjectPath(result);
+        } catch (Exception e) {
+            JavaLanguageServerPlugin.logException(
+                "Failed to fetch BSP build targets for generated sources refresh", e);
+            return null;
+        }
+    }
+
+    private static boolean belongsToBuild(IProject project, Map<URI, List<BuildTarget>> targetsByProjectUri) {
+        URI projectUri = project.getLocationURI();
+        if (projectUri == null) {
             return false;
         }
-        Path projectPath = projectLocation.toFile().toPath().toAbsolutePath().normalize();
-        return projectPath.startsWith(normalizedRoot) || normalizedRoot.startsWith(projectPath);
+        return !Utils.getBuildTargetsByProjectUri(targetsByProjectUri, projectUri).isEmpty();
+    }
+
+    private static boolean isPathUnderRoot(Path candidate, IPath rootPath) {
+        if (rootPath == null) {
+            return false;
+        }
+        try {
+            Path normalizedConnRoot = rootPath.toFile().toPath().toAbsolutePath().normalize();
+            return candidate.startsWith(normalizedConnRoot);
+        } catch (InvalidPathException e) {
+            return false;
+        }
     }
 }
