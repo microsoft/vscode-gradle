@@ -88,7 +88,8 @@ public class BuildServerBuilder extends IncrementalProjectBuilder {
         }
 
         boolean needRefreshDefaultOutput = false;
-        for (IClasspathEntry cp : javaProject.getRawClasspath()) {
+        IClasspathEntry[] rawClasspath = javaProject.getRawClasspath();
+        for (IClasspathEntry cp : rawClasspath) {
             if (cp.getEntryKind() == IClasspathEntry.CPE_PROJECT) {
                 IProject dependency = ResourcesPlugin.getWorkspace().getRoot().getProject(cp.getPath().lastSegment());
                 if (dependency.isAccessible() && Utils.isGradleBuildServerProject(dependency)) {
@@ -115,6 +116,13 @@ public class BuildServerBuilder extends IncrementalProjectBuilder {
             if (defaultOutput.exists()) {
                 defaultOutput.refreshLocal(IProject.DEPTH_INFINITE, monitor);
             }
+        }
+
+        try {
+            GeneratedSourcesRefresher.refreshOptionalSourceEntries(project, rawClasspath, monitor);
+        } catch (CoreException e) {
+            JavaLanguageServerPlugin.logException(
+                "Failed to refresh generated sources for project: " + project.getName(), e);
         }
     }
 }

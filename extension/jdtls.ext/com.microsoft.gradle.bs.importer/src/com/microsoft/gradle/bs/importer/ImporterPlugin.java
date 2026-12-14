@@ -1,6 +1,8 @@
 package com.microsoft.gradle.bs.importer;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
@@ -82,6 +84,9 @@ public class ImporterPlugin extends Plugin {
      * @throws CoreException
      */
     public static BuildServerConnection getBuildServerConnection(IPath rootPath, boolean createIfMissing) throws CoreException {
+        if (instance == null || rootPath == null) {
+            return null;
+        }
         Pair<BuildServerConnection, BuildClient> pair = instance.buildServers.get(rootPath);
         if (pair != null) {
             return pair.getLeft();
@@ -120,5 +125,21 @@ public class ImporterPlugin extends Plugin {
             throw new CoreException(new Status(IStatus.ERROR, PLUGIN_ID,
                     "Failed to start build server.", e));
         }
+    }
+
+    /**
+     * Returns an unmodifiable snapshot of active build server connections keyed by workspace root path.
+     */
+    public static Map<IPath, BuildServerConnection> getBuildServerConnections() {
+        if (instance == null) {
+            return Collections.emptyMap();
+        }
+        Map<IPath, BuildServerConnection> connections = new LinkedHashMap<>();
+        for (Map.Entry<IPath, Pair<BuildServerConnection, BuildClient>> entry : instance.buildServers.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().getLeft() != null) {
+                connections.put(entry.getKey(), entry.getValue().getLeft());
+            }
+        }
+        return Collections.unmodifiableMap(connections);
     }
 }
