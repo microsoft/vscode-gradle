@@ -18,10 +18,10 @@ jobs:
         with:
           java-version: "25"
           distribution: "temurin"
-      - name: Use Node 20
+      - name: Use Node 22
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version: 22
           cache-dependency-path: extension/package-lock.json
           cache: npm
       - name: Cache npm cache directory
@@ -75,7 +75,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20]
+        node-version: [22]
         java-version: ["25"]
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
@@ -197,7 +197,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 20
+          node-version: 22
           cache-dependency-path: extension/package-lock.json
           cache: npm
       - name: Install Java 27 toolchain

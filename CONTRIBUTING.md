@@ -10,7 +10,7 @@ Start by opening an issue using one of the issue templates, or propose a change 
 1. Install [nvm](https://github.com/nvm-sh/nvm)
 2. Install [JDK 25](https://adoptium.net/) and set `JAVA_HOME` to its installation directory.
    The repository's Gradle build and the Gradle Project Importer both use this JDK.
-3. Select Node version: `nvm use`
+3. Use Node.js 22 for the extension build, tests, and VSIX packaging: `nvm use`
 4. If using an Apple M1:
     - Add `npm_arch=x64` to $HOME/.gradle/gradle.properties
     - Add `protoc_platform=osx-x86_64` to $HOME/.gradle/gradle.properties

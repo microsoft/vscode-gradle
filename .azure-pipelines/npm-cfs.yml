@@ -42,7 +42,7 @@ steps:
 
   # Appends `//pkgs.dev.azure.com/.../registry/:_authToken=<token>` for every registry
   # it finds in the file above. `always-auth` is deliberately not written: it is not
-  # read by this task and is rejected outright by the npm 10 shipped with Node 20.
+  # read by this task and is rejected outright by npm 10.
   - task: NpmAuthenticate@0
     displayName: Authenticate to CFS feed
     inputs:
