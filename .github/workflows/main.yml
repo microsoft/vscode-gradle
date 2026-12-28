@@ -46,14 +46,14 @@ jobs:
             ./build-server-for-gradle/gradlew
           ../gradlew buildJars
         working-directory: extension/
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
       - name: Lint
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          arguments: lint
+        run: ./gradlew lint
       - name: Build & Analyse Gradle Server
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          arguments: build
+        run: ./gradlew build
         env:
           NODE_OPTIONS: "--max-old-space-size=4096"
       - name: Upload lib
@@ -126,55 +126,52 @@ jobs:
           chmod +x extension/lib/gradle-server
           unset npm_config_prefix
         if: matrix.os != 'windows-latest'
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: basic
       - name: Test Gradle Language Server
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          arguments: gradle-language-server:test
+        shell: bash
+        run: ./gradlew gradle-language-server:test
       - name: Prepare gradle-groovy-custom-build-file
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          arguments: build
-          build-root-directory: extension/test-fixtures/gradle-groovy-custom-build-file
+        shell: bash
+        working-directory: extension/test-fixtures/gradle-groovy-custom-build-file
+        run: ./gradlew build
       - name: Prepare gradle-groovy-default-build-file
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          arguments: build
-          build-root-directory: extension/test-fixtures/gradle-groovy-default-build-file
+        shell: bash
+        working-directory: extension/test-fixtures/gradle-groovy-default-build-file
+        run: ./gradlew build
       - name: Prepare gradle-kotlin-default-build-file
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
-        with:
-          arguments: build
-          build-root-directory: extension/test-fixtures/gradle-kotlin-default-build-file
+        shell: bash
+        working-directory: extension/test-fixtures/gradle-kotlin-default-build-file
+        run: ./gradlew build
       - name: Install extension dependencies
         working-directory: extension/
         run: npm ci
       - name: Test extension
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        shell: bash
+        run: ./gradlew testVsCode
         continue-on-error: true
         id: test
-        with:
-          arguments: testVsCode
         env:
           DISPLAY: ":99.0"
           CI: "true"
       - name: Retry test extension attempt 1
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        shell: bash
+        run: ./gradlew testVsCode
         continue-on-error: true
         if: steps.test.outcome=='failure'
         id: retry1
-        with:
-          arguments: testVsCode
         env:
           DISPLAY: ":99.0"
           CI: "true"
 
       - name: Retry test extension attempt 2
-        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        shell: bash
+        run: ./gradlew testVsCode
         continue-on-error: true
         if: steps.retry1.outcome=='failure'
         id: retry2
-        with:
-          arguments: testVsCode
         env:
           DISPLAY: ":99.0"
           CI: "true"
