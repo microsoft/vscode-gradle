@@ -66,9 +66,9 @@ extends:
                   version: '8.0.x'
               - template: /.azure-pipelines/install-jdk.yml@self
               - task: NodeTool@0
-                displayName: Install Node 20.x
+                displayName: Install Node 22.x
                 inputs:
-                  versionSpec: 20.x
+                  versionSpec: 22.x
               - template: /.azure-pipelines/npm-cfs.yml@self
               - task: MicroBuildSigningPlugin@4
                 displayName: 'Install Signing Plugin'
